@@ -1,0 +1,6 @@
+# Context is the repo root: send only what the frontend image needs.
+*
+!frontend
+!backend/src/contracts
+frontend/node_modules
+frontend/dist

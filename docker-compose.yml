@@ -1,0 +1,104 @@
+# One command to run everything: `docker compose up --build`, then open http://localhost:8080
+# Scale-out demo (2 API instances + Redis adapter): `docker compose --profile scale up --build`, open http://localhost:8081
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: chat
+      POSTGRES_DB: chat
+    ports:
+      - "55432:5432"  # host 55432 to avoid clashing with a locally installed Postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chat"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://chat:chat@db:5432/chat?schema=public
+      # Demo value. Override in any shared environment: JWT_SECRET=$(openssl rand -hex 32) docker compose up
+      JWT_SECRET: ${JWT_SECRET:-docker-demo-secret-change-me-please}
+      JWT_EXPIRES_IN: 12h
+      CORS_ORIGINS: http://localhost:8080
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    environment:
+      API_UPSTREAM: backend:3000
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # ---- optional: horizontal scaling demo (profile "scale") ----
+  redis:
+    profiles: ["scale"]
+    image: redis:8-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  backend-a: &scaled-backend
+    profiles: ["scale"]
+    build:
+      context: ./backend
+    environment: &scaled-env
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://chat:chat@db:5432/chat?schema=public
+      JWT_SECRET: ${JWT_SECRET:-docker-demo-secret-change-me-please}
+      JWT_EXPIRES_IN: 12h
+      CORS_ORIGINS: http://localhost:8081
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  backend-b: *scaled-backend
+
+  frontend-scaled:
+    profiles: ["scale"]
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    environment:
+      # nginx round-robins between the two instances; each tab may land on a different node.
+      API_UPSTREAM: backend-a:3000 backend-b:3000
+    ports:
+      - "8081:80"
+    depends_on:
+      backend-a:
+        condition: service_healthy
+      backend-b:
+        condition: service_healthy
+
+volumes:
+  pgdata:
